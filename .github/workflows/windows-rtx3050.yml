@@ -29,13 +29,25 @@ jobs:
       - name: Install CUDA 13.3 build components
         shell: pwsh
         run: |
-          $installer = Join-Path $env:RUNNER_TEMP 'cuda-13.3.exe'
-          $url = 'https://developer.download.nvidia.com/compute/cuda/13.3.0/network_installers/cuda_13.3.0_windows_network.exe'
-          Invoke-WebRequest $url -OutFile $installer
-          $parts = '-s nvcc_13.3 crt_13.3 nvvm_13.3 cudart_13.3 cccl_13.3 cublas_13.3 cublas_dev_13.3'
-          $install = Start-Process $installer -ArgumentList $parts -Wait -PassThru
-          if ($install.ExitCode -notin 0,3010) { throw "CUDA installer exit code $($install.ExitCode)" }
-          $cuda = "$env:ProgramFiles\NVIDIA GPU Computing Toolkit\CUDA\v13.3"
+          $cuda = Join-Path $env:RUNNER_TEMP 'cuda'
+          New-Item -ItemType Directory -Path $cuda | Out-Null
+          $base = 'https://developer.download.nvidia.com/compute/cuda/redist'
+          $manifest = Invoke-RestMethod "$base/redistrib_13.3.0.json"
+          $packages = 'cccl','cuda_crt','cuda_cudart','cuda_nvcc','libnvvm','libcublas'
+          foreach ($extra in 'cuda_culibos','libnvptxcompiler','libnvfatbin','libnvjitlink','libcublaslt') {
+            if ($manifest.$extra.'windows-x86_64') { $packages += $extra }
+          }
+          foreach ($name in $packages) {
+            $item = $manifest.$name.'windows-x86_64'
+            if (!$item.relative_path) { throw "Missing Windows package: $name" }
+            Write-Host "Installing $name"
+            $archive = Join-Path $env:RUNNER_TEMP "$name.zip"
+            curl.exe --fail --location --retry 3 --silent --show-error -o $archive "$base/$($item.relative_path)"
+            if ($LASTEXITCODE -or (Get-FileHash $archive).Hash -ne $item.sha256) { throw "Invalid download: $name" }
+            tar.exe -xf $archive -C $cuda --strip-components 1
+            if ($LASTEXITCODE) { throw "Extraction failed: $name" }
+            Remove-Item $archive
+          }
           $nvcc = Get-ChildItem "$cuda\bin" -Recurse -Filter nvcc.exe | Select-Object -First 1
           if (!$nvcc) { throw 'CUDA compiler missing after installation' }
           $nvcc.DirectoryName >> $env:GITHUB_PATH
