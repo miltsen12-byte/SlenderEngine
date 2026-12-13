@@ -1,0 +1,72 @@
+name: Build SlenderEngine for RTX 3050
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/windows-rtx3050.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Get the pinned ggml source
+        uses: actions/checkout@v4
+        with:
+          repository: ggml-org/llama.cpp
+          ref: 3cf03257f219afbe7334045ff7c6a06ac68c627d
+          path: ggml-source
+          persist-credentials: false
+
+      - name: Install CUDA 13.3 build components
+        shell: pwsh
+        run: |
+          $installer = Join-Path $env:RUNNER_TEMP 'cuda-13.3.exe'
+          $url = 'https://developer.download.nvidia.com/compute/cuda/13.3.0/network_installers/cuda_13.3.0_windows_network.exe'
+          Invoke-WebRequest $url -OutFile $installer
+          $parts = '-s nvcc_13.3 crt_13.3 nvvm_13.3 cudart_13.3 cccl_13.3 cublas_13.3 cublas_dev_13.3'
+          $install = Start-Process $installer -ArgumentList $parts -Wait -PassThru
+          if ($install.ExitCode -notin 0,3010) { throw "CUDA installer exit code $($install.ExitCode)" }
+          $cuda = "$env:ProgramFiles\NVIDIA GPU Computing Toolkit\CUDA\v13.3"
+          $nvcc = Get-ChildItem "$cuda\bin" -Recurse -Filter nvcc.exe | Select-Object -First 1
+          if (!$nvcc) { throw 'CUDA compiler missing after installation' }
+          $nvcc.DirectoryName >> $env:GITHUB_PATH
+          "CUDA_PATH=$cuda" >> $env:GITHUB_ENV
+          "CUDACXX=$($nvcc.FullName)" >> $env:GITHUB_ENV
+
+      - name: Compile the Windows x64 CUDA engine
+        shell: cmd
+        run: |
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64 || exit /b 1
+          cmake --preset win-msvc-cuda-native -DCMAKE_CUDA_ARCHITECTURES=86 -DSTRATA_PORTABLE=ON -DSTRATA_BUILD_SPLIT=OFF -DSTRATA_GGML_DIR="%GITHUB_WORKSPACE%/ggml-source" || exit /b 1
+          cmake --build --preset win-msvc-cuda-native --target strata --parallel 2 || exit /b 1
+
+      - name: Package the executable and CUDA libraries
+        shell: pwsh
+        run: |
+          $out = New-Item -ItemType Directory -Path package
+          Copy-Item build/win-msvc-cuda-native/slenderengine.exe $out
+          foreach ($name in 'cudart64*.dll','cublas64*.dll','cublasLt64*.dll') {
+            $dll = Get-ChildItem "$env:CUDA_PATH\bin" -Recurse -Filter $name | Select-Object -First 1
+            if (!$dll) { throw "Missing CUDA runtime library $name" }
+            Copy-Item $dll.FullName $out
+          }
+          Copy-Item LICENSE $out
+          $families = & "$out\slenderengine.exe" --families 2>&1
+          $families | Out-Host
+          if ($LASTEXITCODE -ne 0 -or "$families" -notmatch 'minicpm5') { throw 'MiniCPM5 family check failed' }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SlenderEngine-Windows-RTX3050
+          path: package/
+          if-no-files-found: error
+          retention-days: 1
