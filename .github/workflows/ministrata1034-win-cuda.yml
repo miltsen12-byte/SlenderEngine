@@ -1,0 +1,82 @@
+name: MiniStrata 1034 Windows CUDA SM86
+on:
+  push:
+    branches: ['build/ministrata1034-win-cuda-sm86']
+    paths: ['.github/workflows/ministrata1034-win-cuda.yml']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 95
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: openconstruct/ministrata1034
+          ref: 5c1bae1b981678becd6fcee5d27a021b30c823ea
+          persist-credentials: false
+      - name: Install CUDA 13.3 build components
+        shell: pwsh
+        run: |
+          $cuda = Join-Path $env:RUNNER_TEMP 'cuda'
+          New-Item -ItemType Directory -Path $cuda | Out-Null
+          $base = 'https://developer.download.nvidia.com/compute/cuda/redist'
+          $manifest = Invoke-RestMethod "$base/redistrib_13.3.0.json"
+          $packages = 'cccl','cuda_crt','cuda_cudart','cuda_nvcc','libnvvm','libcublas'
+          foreach ($extra in 'cuda_culibos','libnvptxcompiler','libnvfatbin','libnvjitlink','libcublaslt') {
+            if ($manifest.$extra.'windows-x86_64') { $packages += $extra }
+          }
+          foreach ($name in $packages) {
+            $item = $manifest.$name.'windows-x86_64'
+            if (!$item.relative_path) { throw "Missing Windows package: $name" }
+            Write-Host "Installing $name"
+            $archive = Join-Path $env:RUNNER_TEMP "$name.zip"
+            curl.exe --fail --location --retry 3 --silent --show-error -o $archive "$base/$($item.relative_path)"
+            if ($LASTEXITCODE -or (Get-FileHash $archive).Hash -ne $item.sha256) { throw "Invalid download: $name" }
+            tar.exe -xf $archive -C $cuda --strip-components 1
+            if ($LASTEXITCODE) { throw "Extraction failed: $name" }
+            Remove-Item $archive
+          }
+          $nvcc = Get-ChildItem "$cuda\bin" -Recurse -Filter nvcc.exe | Select-Object -First 1
+          if (!$nvcc) { throw 'CUDA compiler missing after installation' }
+          $nvcc.DirectoryName >> $env:GITHUB_PATH
+          "CUDA_PATH=$cuda" >> $env:GITHUB_ENV
+          "CUDACXX=$($nvcc.FullName)" >> $env:GITHUB_ENV
+
+      - name: Compile the Windows x64 CUDA engine
+        shell: cmd
+        run: |
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64 || exit /b 1
+          cmake -S engine -B out -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=86 -DSTRATA_PORTABLE=ON -DSTRATA_ENABLE_CUDA=ON -DSTRATA_ENABLE_HIP=OFF -DSTRATA_BUILD_POLY=ON -DSTRATA_BUILD_TESTS=OFF -DSTRATA_BUILD_SPLIT=OFF -DSTRATA_NATIVE_EXPERTS=ON -DSTRATA_OWN_CPU_QUANT=ON -DSTRATA_POLY_MMQ=OFF || exit /b 1
+          cmake --build out --target strata-poly --parallel 3 || exit /b 1
+          dumpbin /dependents out\strata-poly.exe || exit /b 1
+
+      - name: Package and test Windows startup without a GPU
+        shell: pwsh
+        run: |
+          $out = New-Item -ItemType Directory -Path package
+          Copy-Item out/strata-poly.exe $out
+          foreach ($name in 'cudart64*.dll','cublas64*.dll','cublasLt64*.dll') {
+            $dll = Get-ChildItem "$env:CUDA_PATH\bin" -Recurse -Filter $name | Select-Object -First 1
+            if (!$dll) { throw "Missing CUDA runtime library $name" }
+            Copy-Item $dll.FullName $out
+          }
+          Copy-Item README.md "$out/UPSTREAM.md"
+          $exe = "$out\strata-poly.exe"
+          $bytes = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($exe))
+          if (!$bytes.Contains('minicpm5_moe')) { throw 'MiniCPM5 architecture missing' }
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $help = & $exe --help 2>&1
+          $rc = $LASTEXITCODE
+          $help | Select-Object -First 6 | Out-Host
+          if ($rc -ne 2 -or "$help" -notmatch 'usage: strata-poly') { throw "Startup error: $rc" }
+          Write-Host "Passed startup and architecture string checks. No GPU inference on this runner."
+          Get-FileHash "$out\*.exe", "$out\*.dll" | ForEach-Object { "$($_.Hash)  $(Split-Path $_.Path -Leaf)" } | Tee-Object -FilePath "$out\SHA256SUMS.txt"
+          exit 0
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MiniStrata1034-Windows-CUDA-sm86
+          path: package/
+          if-no-files-found: error
+          retention-days: 5
