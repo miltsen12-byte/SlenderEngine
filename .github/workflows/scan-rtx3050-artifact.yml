@@ -28,7 +28,7 @@ jobs:
           docker pull clamav/clamav:stable
           docker volume create signatures
           docker run --rm -v signatures:/var/lib/clamav --entrypoint sh clamav/clamav:stable -c '
-            freshclam --stdout --max-attempts=1 || echo "Live update unavailable. Using bundled signatures."
+            freshclam --stdout || exit 1
             clamscan --version
             ls -lh /var/lib/clamav
           '
