@@ -15,6 +15,57 @@ jobs:
           repository: openconstruct/ministrata1034
           ref: 5c1bae1b981678becd6fcee5d27a021b30c823ea
           persist-credentials: false
+      - name: Get compatible PolyStrata headers
+        uses: actions/checkout@v4
+        with:
+          repository: simplexai-labs/PolyStrata
+          ref: d1f711e11651ef1ff6824af33cf896534120bd17
+          path: poly-base
+          sparse-checkout: |
+            engine/include
+            engine/src/kernels
+            engine/src/poly
+            engine/src/prefill
+          persist-credentials: false
+
+      - name: Restore omitted headers and enable the Windows CUDA build
+        shell: pwsh
+        run: |
+          # Never overwrite existing MiniStrata sources.
+          $headers = @(
+            'engine/include/strata/kernels/gdn_mma.hpp',
+            'engine/include/strata/kernels/gdn_mma_policy.hpp',
+            'engine/include/strata/platform/commit.hpp',
+            'engine/src/kernels/cpu/pool_affinity_win.hpp',
+            'engine/src/kernels/cuda/gdn_mma.cuh',
+            'engine/src/kernels/cuda/gdn_mma_helpers.cuh',
+            'engine/src/kernels/cuda/gdn_mma_tiles.cuh',
+            'engine/src/kernels/cuda/i8_mma.cuh',
+            'engine/src/kernels/cuda/i8h_volta.cuh',
+            'engine/src/kernels/cuda/nib_gu_proto.cuh',
+            'engine/src/kernels/cuda/q8_1_il.cuh',
+            'engine/src/kernels/cuda/q8_sm60.cuh',
+            'engine/src/poly/gdn_mma.hpp',
+            'engine/src/poly/nvfp4_x2.hpp',
+            'engine/src/poly/nvfp4_x2_quant.hpp',
+            'engine/src/prefill/gdn_tc.cuh',
+            'engine/src/prefill/gemm_mxfp8.cuh'
+          )
+          foreach ($h in $headers) {
+            if (Test-Path $h) { throw "Unexpected source file $h" }
+            Copy-Item "poly-base/$h" $h
+          }
+          # Upstream Windows alignment fix (6b4fd23e) and lazy driver loading
+          # so --help can start on a Windows runner without an NVIDIA GPU.
+          @'
+
+          if(MSVC)
+            add_compile_definitions(_ENABLE_EXTENDED_ALIGNED_STORAGE)
+            target_link_libraries(strata-poly PRIVATE delayimp)
+            target_link_options(strata-poly PRIVATE "LINKER:/DELAYLOAD:nvcuda.dll")
+          endif()
+          '@ | Add-Content engine/CMakeLists.txt -Encoding utf8
+
       - name: Install CUDA 13.3 build components
         shell: pwsh
         run: |
@@ -61,6 +112,7 @@ jobs:
             if (!$dll) { throw "Missing CUDA runtime library $name" }
             Copy-Item $dll.FullName $out
           }
+          Copy-Item poly-base/LICENSE "$out/POLYSTRATA-LICENSE.txt"
           Copy-Item README.md "$out/UPSTREAM.md"
           $exe = "$out\strata-poly.exe"
           $bytes = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($exe))
