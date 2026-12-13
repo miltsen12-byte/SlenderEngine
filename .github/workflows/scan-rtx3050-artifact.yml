@@ -1,0 +1,45 @@
+name: Scan RTX 3050 download
+on:
+  push:
+    branches: [verify/rtx3050-artifact-16661140075]
+    paths: ['.github/workflows/scan-rtx3050-artifact.yml']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  scan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Download and verify the original build artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p payload
+          gh api /repos/miltsen12-byte/SlenderEngine/actions/artifacts/16661140075/zip > build.zip
+          echo '3f208f4ef28dc36271ecbf73ae1170b27f821dbb67e4d8e63cde6d50b992ffae  build.zip' | sha256sum -c -
+          unzip -l build.zip
+          unzip -q build.zip -d payload
+          find payload -type f -exec sha256sum {} +
+      - name: Prepare ClamAV and record signature information
+        run: |
+          set -euo pipefail
+          docker pull clamav/clamav:stable
+          docker volume create signatures
+          docker run --rm -v signatures:/var/lib/clamav --entrypoint sh clamav/clamav:stable -c '
+            freshclam --stdout --max-attempts=1 || echo "Live update unavailable. Using bundled signatures."
+            clamscan --version
+            ls -lh /var/lib/clamav
+          '
+      - name: Scan every extracted file offline
+        run: |
+          set -euo pipefail
+          docker run --rm --network none -v "$PWD/payload:/scan:ro" -v signatures:/var/lib/clamav:ro \
+            --entrypoint clamscan clamav/clamav:stable --version
+          docker run --rm --network none -v "$PWD/payload:/scan:ro" -v signatures:/var/lib/clamav:ro \
+            --entrypoint clamscan clamav/clamav:stable \
+            --recursive --max-filesize=2000M --max-scansize=3500M --max-scantime=0 --alert-exceeds-max=yes /scan | tee scan.log
+          expected=$(find payload -type f | wc -l)
+          scanned=$(awk '/^Scanned files:/ {print $3}' scan.log)
+          test "$scanned" -eq "$expected"
