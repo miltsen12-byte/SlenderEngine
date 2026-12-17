@@ -1,0 +1,62 @@
+name: Package PolyStrata Windows server and GGUF launcher
+on:
+  push:
+    branches: ['build/polystrata-qwen4-mmq-sm86']
+    paths: ['.github/workflows/qwen4-server.yml', 'qwen4-win/**']
+permissions:
+  contents: read
+jobs:
+  portable:
+    runs-on: windows-2022
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: qwen4-win
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: simplexai-labs/PolyStrata
+          ref: d729601e0ee36f772df3b39a35c6ef296f0e8745
+          sparse-checkout: terminal
+          path: source
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          architecture: x64
+      - name: Stage Windows Python and the matching server
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist/python,dist/terminal -Force | Out-Null
+          Copy-Item qwen4-win/* dist/
+          Copy-Item source/LICENSE dist/POLYSTRATA-LICENSE.txt
+          foreach ($sub in 'tools','data','serve','strata_control','strata_cli','requirements.txt','setup.py') {
+            Copy-Item "source/terminal/$sub" dist/terminal/ -Recurse
+          }
+          Get-ChildItem dist/terminal -Recurse -Filter 'test_*.py' | Remove-Item
+          $py = $env:pythonLocation
+          Copy-Item "$py/python.exe","$py/*.dll","$py/LICENSE.txt" dist/python/
+          Copy-Item "$py/DLLs" dist/python/ -Recurse
+          robocopy "$py/Lib" "dist/python/Lib" /E /NFL /NDL /NJH /NJS /XD site-packages test tests __pycache__ idlelib ensurepip tkinter turtledemo /XF *.pyc
+          if ($LASTEXITCODE -ge 8) { throw 'Python library copy failed' }
+          @('Lib','DLLs','.','vendor','..','..\terminal','import site') | Set-Content dist/python/python313._pth -Encoding ascii
+          python -m pip install --no-compile --no-deps --only-binary=:all: --disable-pip-version-check --target dist/python/vendor -r dist/terminal/requirements.txt
+          if ($LASTEXITCODE) { throw 'Portable Python dependencies failed' }
+          exit 0
+      - name: Verify tokenizer extraction and start a GPU-free test API
+        shell: pwsh
+        working-directory: dist
+        run: |
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $env:PYTHONHOME = ''
+          $env:PYTHONPATH = ''
+          .\python\python.exe -B -X utf8 -u preflight.py
+          if ($LASTEXITCODE) { throw 'Server checks failed' }
+          Remove-Item preflight.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PolyStrata-Windows-frontend
+          path: dist/
+          retention-days: 3
+          if-no-files-found: error
