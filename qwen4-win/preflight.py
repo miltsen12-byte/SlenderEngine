@@ -29,13 +29,14 @@ with tempfile.TemporaryDirectory() as work:
     req = urllib.request.Request(url, headers={"Range": "bytes=0-16777215", "Accept-Encoding": "identity"})
     try:
         with urllib.request.urlopen(req, timeout=55) as r:
+            length = r.headers.get("Content-Range", "").split("/")[-1]
             body = r.read(16 * 1024 * 1024)
     except (OSError, TimeoutError) as e:
         print("::warning::Hugging Face GGUF header unavailable: " + str(e)[:150])
     else:
         assert body[:4] == b"GGUF", "Unexpected header response"
         f.write_bytes(body)
-        prepare(f, work, header_only=True)
+        prepare(f, work, header_only=True, reported_size=int(length) if length.isdecimal() else None)
         tk = server.load_tokenizer(work / "tokenizer")
         sample = "Write a Python function that sums a list of integers."
         assert tk.decode(tk.encode(sample)) == sample

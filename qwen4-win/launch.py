@@ -35,7 +35,7 @@ def configuration(model, state, opts):
                 drafting="off" if opts.no_mtp else "mtp")
 
 
-def prepare(model, state, header_only=False):
+def prepare(model, state, header_only=False, reported_size=None):
     from gguf_reader import GGUFFile
     import strata_tokenizer
     gg = GGUFFile(model)
@@ -44,10 +44,11 @@ def prepare(model, state, header_only=False):
         raise ValueError("Expected the Qwen4-35B-A3B q4_lite GGUF.")
     if not any(t.name.startswith("blk.40.nextn.") for t in gg.tensors):
         raise ValueError("Embedded MTP tensors missing. Check the MACaQ-R GGUF.")
-    if not header_only:
-        lower_bound = gg.data_start + max(t.offset + (t.expected_bytes() or 1) for t in gg.tensors)
-        if model.stat().st_size < lower_bound:
-            raise ValueError("The GGUF appears incomplete. Finish the download first.")
+    lower_bound = gg.data_start + max(t.offset + (t.expected_bytes() or 1) for t in gg.tensors)
+    size = reported_size if header_only else model.stat().st_size
+    if size is not None and size < lower_bound:
+        raise ValueError("The GGUF appears incomplete. Finish the download first.")
+    print(f"Tensor data extends to byte {lower_bound:,}. Reported file size: {size}.")
     state.mkdir(exist_ok=True, parents=True)
     sig = str((str(model), model.stat().st_size, model.stat().st_mtime_ns))
     marker = state / "model.txt"
@@ -64,7 +65,7 @@ def prepare(model, state, header_only=False):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--model", type=Path, default=DEFAULT_MODEL)
-    ap.add_argument("--host", default="0.0.0.0")
+    ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8081)
     ap.add_argument("--fast", action="store_true", help="Approximate expert skipping and deferral")
     ap.add_argument("--no-mtp", action="store_true")
@@ -91,6 +92,10 @@ def main():
         for arg in cfg["args"]:
             if arg.startswith("--") and arg.encode() not in info:
                 raise ValueError("Unknown engine option " + arg)
+        if model.is_file():
+            prepare(model, state)
+        else:
+            print("Local GGUF check skipped. No file at", model)
         print("Engine startup, server imports and command options passed. No GPU inference tested.")
         return 0
     if not model.is_file():

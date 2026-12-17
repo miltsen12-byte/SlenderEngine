@@ -16,9 +16,9 @@ Browser             http://127.0.0.1:8081/
 Stop                Ctrl+C in the console
 Diagnostics         state\engine.log
 
-The default bind is 0.0.0.0 on port 8081. This can allow other devices on the network to use the API.
-For local access only, use run-qwen4-3bit.bat --host 127.0.0.1.
-For authenticated network access set STRATA_API_KEY before starting and use that key in the client.
+By default the API is available only on this PC. To share it on a trusted LAN,
+set STRATA_API_KEY before starting and use run-qwen4-3bit.bat --host 0.0.0.0.
+Set the same API key in your client.
 No other server is stopped automatically.
 
 Optional commands in a terminal opened in the extracted directory
@@ -32,7 +32,7 @@ staging above 1,024 tokens, 384 MiB VRAM reserve and all available experts mappe
 to system memory. Only --fast requests tail skipping and approximate deferral.
 These can change answers and tool calls. No measured speed is promised.
 
---check verifies packaged startup and engine options. It does not use model weights
-or exercise GPU inference. A real prompt on the target GPU is the inference test.
+--check verifies startup and engine options. If the model exists, it checks the
+header and minimum file size and extracts the tokenizer. It does not run inference.
 Source https://github.com/simplexai-labs/PolyStrata
 Model https://huggingface.co/huawei-csl/Qwen4-35B-A3B-MACaQ-R-3bit-GGUF
