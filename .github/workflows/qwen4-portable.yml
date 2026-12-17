@@ -1,0 +1,60 @@
+name: Portable PolyStrata Qwen4 Windows RTX 3050
+on:
+  push:
+    branches: ['build/polystrata-qwen4-mmq-sm86']
+    paths: ['.github/workflows/qwen4-portable.yml']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  package:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - name: Fetch tested Python runtime, server and batch launcher
+        uses: actions/download-artifact@v4
+        with:
+          run-id: 50054778351
+          github-token: ${{ github.token }}
+          name: PolyStrata-Windows-frontend
+          path: Portable Qwen4
+      - name: Fetch standalone CUDA engine
+        uses: actions/download-artifact@v4
+        with:
+          run-id: 50053397006
+          github-token: ${{ github.token }}
+          name: PolyStrata-Qwen4-MMQ-Windows-sm86
+          path: Portable Qwen4/engine-poly
+      - name: Check native files and matching source
+        shell: pwsh
+        working-directory: Portable Qwen4
+        run: |
+          $meta = Get-Content engine-poly/build-info.json -Raw | ConvertFrom-Json
+          if (!$meta.STRATA_POLY_MMQ -or $meta.target -notmatch 'sm_86') { throw 'Wrong CUDA target' }
+          if (!(Select-String -Path README.txt -Pattern $meta.commit -SimpleMatch -Quiet)) { throw 'Version mismatch' }
+          $checked = 0
+          foreach ($row in Get-Content engine-poly/SHA256SUMS.txt) {
+            if ($row -notmatch '^([A-Fa-f0-9]{64})  ([\w.-]+)$') { throw 'Bad checksum list' }
+            if ((Get-FileHash -LiteralPath "engine-poly/$($Matches[2])").Hash -ne $Matches[1]) { throw "Bad checksum for $row" }
+            $checked += 1
+          }
+          if ($checked -lt 4) { throw 'Missing engine dependencies' }
+          if (Get-ChildItem . -Recurse -File -Filter *.gguf) { throw 'Model unexpectedly packaged' }
+          Get-ChildItem engine-poly | Select-Object Name,Length
+      - name: Run the actual BAT from a directory with spaces
+        working-directory: Portable Qwen4
+        shell: cmd
+        run: |
+          set "PATH=%SystemRoot%\System32;%SystemRoot%"
+          set "PYTHONHOME="
+          set "PYTHONPATH="
+          call run-qwen4-3bit.bat --check || exit /b 1
+          call run-qwen4-3bit.bat --check --fast --no-mtp || exit /b 1
+      - name: Upload one extract-and-run Windows ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: PolyStrata-Qwen4-MMQ-Windows-sm86-Portable
+          path: Portable Qwen4/
+          compression-level: 6
+          if-no-files-found: error
+          retention-days: 90
