@@ -1,0 +1,107 @@
+name: PolyStrata Qwen4 MMQ Windows SM86
+on:
+  push:
+    branches: ['build/polystrata-qwen4-mmq-sm86']
+    paths: ['.github/workflows/polystrata-qwen4-mmq.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 110
+    steps:
+      - name: Check out PolyStrata v0.2.20-poly.15
+        uses: actions/checkout@v4
+        with:
+          repository: simplexai-labs/PolyStrata
+          ref: d729601e0ee36f772df3b39a35c6ef296f0e8745
+          persist-credentials: false
+      - name: Enable the Windows help check without an NVIDIA display driver
+        shell: pwsh
+        run: |
+          @'
+
+          if(MSVC)
+            target_link_libraries(strata-poly PRIVATE delayimp)
+            target_link_options(strata-poly PRIVATE "LINKER:/DELAYLOAD:nvcuda.dll")
+          endif()
+          '@ | Add-Content engine/CMakeLists.txt -Encoding utf8
+
+      - name: Install CUDA 13.3 build components
+        shell: pwsh
+        run: |
+          $cuda = Join-Path $env:RUNNER_TEMP 'cuda'
+          New-Item -ItemType Directory -Path $cuda | Out-Null
+          $base = 'https://developer.download.nvidia.com/compute/cuda/redist'
+          $manifest = Invoke-RestMethod "$base/redistrib_13.3.0.json"
+          $packages = 'cccl','cuda_crt','cuda_cudart','cuda_nvcc','libnvvm','libcublas'
+          foreach ($extra in 'cuda_culibos','libnvptxcompiler','libnvfatbin','libnvjitlink','libcublaslt') {
+            if ($manifest.$extra.'windows-x86_64') { $packages += $extra }
+          }
+          foreach ($name in $packages) {
+            $item = $manifest.$name.'windows-x86_64'
+            if (!$item.relative_path) { throw "Missing Windows package: $name" }
+            Write-Host "Installing $name"
+            $archive = Join-Path $env:RUNNER_TEMP "$name.zip"
+            curl.exe --fail --location --retry 3 --silent --show-error -o $archive "$base/$($item.relative_path)"
+            if ($LASTEXITCODE -or (Get-FileHash $archive).Hash -ne $item.sha256) { throw "Invalid download: $name" }
+            tar.exe -xf $archive -C $cuda --strip-components 1
+            if ($LASTEXITCODE) { throw "Extraction failed: $name" }
+            Remove-Item $archive
+          }
+          $nvcc = Get-ChildItem "$cuda\bin" -Recurse -Filter nvcc.exe | Select-Object -First 1
+          if (!$nvcc) { throw 'CUDA compiler missing after installation' }
+          $nvcc.DirectoryName >> $env:GITHUB_PATH
+          "CUDA_PATH=$cuda" >> $env:GITHUB_ENV
+          "CUDACXX=$($nvcc.FullName)" >> $env:GITHUB_ENV
+
+      - name: Compile the Windows x64 CUDA engine
+        shell: cmd
+        run: |
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64 || exit /b 1
+          cmake -S engine -B out -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=86 -DSTRATA_PORTABLE=ON -DSTRATA_ENABLE_CUDA=ON -DSTRATA_ENABLE_HIP=OFF -DSTRATA_BUILD_POLY=ON -DSTRATA_BUILD_TESTS=OFF -DSTRATA_BUILD_SPLIT=OFF -DSTRATA_NATIVE_EXPERTS=ON -DSTRATA_OWN_CPU_QUANT=ON -DSTRATA_POLY_MMQ=ON -DSTRATA_GGML_DIR="%GITHUB_WORKSPACE%/engine/third_party/strata-llama" || exit /b 1
+          cmake --build out --target strata-poly --parallel 3 || exit /b 1
+          dumpbin /dependents out\strata-poly.exe || exit /b 1
+
+      - name: Package and test Windows startup without a GPU
+        shell: pwsh
+        run: |
+          $out = New-Item -ItemType Directory -Path package
+          Copy-Item out/strata-poly.exe $out
+          foreach ($name in 'cudart64*.dll','cublas64*.dll','cublasLt64*.dll') {
+            $dll = Get-ChildItem "$env:CUDA_PATH\bin" -Recurse -Filter $name | Select-Object -First 1
+            if (!$dll) { throw "Missing CUDA runtime library $name" }
+            Copy-Item $dll.FullName $out
+          }
+          Copy-Item LICENSE "$out/POLYSTRATA-LICENSE.txt"
+          Copy-Item engine/third_party/strata-llama/LICENSE "$out/GGML-LICENSE.txt"
+          $cache = Get-Content out/CMakeCache.txt -Raw
+          if ($cache -notmatch 'STRATA_POLY_MMQ:BOOL=ON' -or $cache -notmatch 'CMAKE_CUDA_ARCHITECTURES:[^=]+=86\b') { throw 'Wrong build options' }
+          $exe = "$out\strata-poly.exe"
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $help = & $exe --help 2>&1
+          $rc = $LASTEXITCODE
+          $help | Select-Object -First 6 | Out-Host
+          if ($rc -notin 0,2) { throw "Engine startup failed with $rc" }
+          foreach ($flag in 'usage: strata-poly','qwen4exp','--ram-experts-mib','--kv-block-cache','--kv-block-stage-above','--no-draft') {
+            if ("$help" -notmatch [regex]::Escape($flag)) { throw "Missing CLI support for $flag" }
+          }
+          $help | Out-File "$out/engine-help.txt" -Encoding utf8
+          [ordered]@{
+            repository='simplexai-labs/PolyStrata'
+            release='v0.2.20-poly.15'
+            commit='d729601e0ee36f772df3b39a35c6ef296f0e8745'
+            target='Windows x64, CUDA 13.3, sm_86, AVX2'
+            STRATA_POLY_MMQ=$true
+            test='GPU-free startup and CLI only. Model inference requires an NVIDIA GPU.'
+          } | ConvertTo-Json | Set-Content "$out/build-info.json" -Encoding utf8
+          Get-FileHash "$out\*.exe", "$out\*.dll" | ForEach-Object { "$($_.Hash)  $(Split-Path $_.Path -Leaf)" } | Tee-Object -FilePath "$out\SHA256SUMS.txt"
+          exit 0
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PolyStrata-Qwen4-MMQ-Windows-sm86
+          path: package/
+          if-no-files-found: error
+          retention-days: 30
