@@ -1,0 +1,86 @@
+name: Qwen4 CPU vision add-on and 64K RAM-backed KV
+on:
+  push:
+    branches: ['build/polystrata-qwen4-mmq-sm86']
+    paths: ['qwen4-vision-win/**', '.github/workflows/qwen4-vision64.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  vision:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: qwen4-vision-win
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: simplexai-labs/PolyStrata
+          ref: d729601e0ee36f772df3b39a35c6ef296f0e8745
+          path: upstream
+          sparse-checkout: |
+            terminal/tools/vision
+            engine/include
+            engine/third_party/stb
+          persist-credentials: false
+      - name: Compile portable AVX2 Windows CPU picture reader
+        shell: cmd
+        run: |
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64 || exit /b 1
+          cmake -S upstream/terminal/tools/vision -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DSTRATA_PORTABLE=ON -DSTRATA_VISION_CUDA=OFF -DSTRATA_VISION_HIP=OFF -DSTRATA_VISION_METAL=OFF -DSTRATA_VISION_SYCL=OFF || exit /b 1
+          cmake --build build --target strata-vision --parallel 3 || exit /b 1
+          dumpbin /dependents build\bin\strata-vision.exe || exit /b 1
+          build\bin\strata-vision.exe --version || exit /b 1
+      - name: Bundle the unmodified Qwen4 projector pinned by PolyStrata
+        shell: pwsh
+        run: |
+          $dir = 'addon/qwen4-vision'
+          New-Item -ItemType Directory -Path $dir -Force | Out-Null
+          Copy-Item qwen4-vision-win/vision64.py,qwen4-vision-win/run-qwen4-vision-64k.bat,qwen4-vision-win/README-VISION64.txt addon/
+          Copy-Item build/bin/strata-vision.exe $dir
+          Copy-Item upstream/LICENSE "$dir/POLYSTRATA-LICENSE.txt"
+          Copy-Item upstream/engine/third_party/stb/LICENSE "$dir/STB-LICENSE.txt"
+          $model = "$dir/mmproj-BF16.gguf"
+          $url = 'https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/3260a77d6f04ad2a5b227b1915b6a1d148140fad/mmproj-BF16.gguf'
+          curl.exe -fLsS --retry 3 --max-time 540 -o $model $url
+          if ($LASTEXITCODE -or (Get-Item $model).Length -ne 902822144 -or (Get-FileHash $model).Hash -ne 'db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e') { throw 'Invalid BF16 projector' }
+          curl.exe -fLsS --retry 3 -o "$dir/QWEN-LICENSE.txt" 'https://huggingface.co/Qwen/Qwen4-35B-A3B/raw/main/LICENSE'
+          if ($LASTEXITCODE -or !(Select-String -Path "$dir/QWEN-LICENSE.txt" -SimpleMatch 'Apache License' -Quiet)) { throw 'Missing model license' }
+          Get-FileHash "$dir/*.exe","$dir/*.gguf" | ForEach-Object { "$($_.Hash)  $(Split-Path $_.Path -Leaf)" } | Tee-Object -FilePath "$dir/SHA256SUMS.txt"
+      - name: Load the original sm86 portable build for integration testing
+        uses: actions/download-artifact@v4
+        with:
+          name: PolyStrata-Qwen4-MMQ-Windows-sm86-Portable
+          path: Qwen4 Test
+          github-token: ${{ github.token }}
+          run-id: 50057224275
+      - name: Install in a test copy and verify the exact server and engine
+        shell: pwsh
+        run: |
+          $info = Get-Content 'Qwen4 Test/engine-poly/build-info.json' -Raw | ConvertFrom-Json
+          if ($info.commit -ne 'd729601e0ee36f772df3b39a35c6ef296f0e8745' -or !$info.STRATA_POLY_MMQ) { throw 'Unexpected base package' }
+          foreach ($file in Get-ChildItem addon) {
+            if (Test-Path "Qwen4 Test/$($file.Name)") { throw "Would overwrite $file" }
+            Copy-Item $file.FullName 'Qwen4 Test/' -Recurse
+          }
+          Copy-Item qwen4-vision-win/test_header.py 'Qwen4 Test/'
+      - name: Verify Huawei image tokens and encode a PNG through the actual BAT and portable server
+        shell: cmd
+        working-directory: Qwen4 Test
+        run: |
+          set "PATH=%SystemRoot%\System32;%SystemRoot%"
+          set "PYTHONHOME="
+          set "PYTHONPATH="
+          python\python.exe -B -X utf8 -u test_header.py || exit /b 1
+          call run-qwen4-vision-64k.bat --check || exit /b 1
+          call run-qwen4-vision-64k.bat --check --no-mtp --image-tokens 512 || exit /b 1
+          call run-qwen4-3bit.bat --check || exit /b 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PolyStrata-Qwen4-Vision-64K-CPU-Addon
+          path: addon/
+          if-no-files-found: error
+          compression-level: 1
+          retention-days: 90
