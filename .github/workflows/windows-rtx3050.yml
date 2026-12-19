@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['.github/workflows/windows-rtx3050.yml']
+    paths: ['.github/workflows/windows-rtx3050.yml', 'tools/windows/run-qwen4-vision-rtx3050.bat', 'requirements-server.txt', 'docs/WINDOWS_VISION_LAUNCH.md']
 
 permissions:
   contents: read
