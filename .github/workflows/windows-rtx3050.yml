@@ -1,4 +1,4 @@
-name: Build SlenderEngine for RTX 3050
+name: Build SlenderEngine for RTX 3050 (Vision)
 
 on:
   workflow_dispatch:
@@ -54,17 +54,20 @@ jobs:
           "CUDA_PATH=$cuda" >> $env:GITHUB_ENV
           "CUDACXX=$($nvcc.FullName)" >> $env:GITHUB_ENV
 
-      - name: Compile the Windows x64 CUDA engine
+      - name: Compile the Windows x64 CUDA engine with in-process vision
         shell: cmd
         run: |
           call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64 || exit /b 1
           cmake --preset win-msvc-cuda-native -DCMAKE_CUDA_ARCHITECTURES=86 -DSTRATA_PORTABLE=ON -DSTRATA_BUILD_SPLIT=OFF -DSTRATA_GGML_DIR="%GITHUB_WORKSPACE%/ggml-source" || exit /b 1
           cmake --build --preset win-msvc-cuda-native --target strata --parallel 2 || exit /b 1
 
-      - name: Package the executable and CUDA libraries
+      - name: Package engine, vision-enabled Web UI, and launcher
         shell: pwsh
         run: |
           $out = New-Item -ItemType Directory -Path package
+          $visionLib = Get-ChildItem 'build/win-msvc-cuda-native' -Recurse -File -Filter 'strata_vision.lib' | Select-Object -First 1
+          if (!$visionLib) { throw 'The CUDA vision library (strata_vision.lib) was not built; refusing to package a text-only artifact.' }
+          Write-Host "Vision library built: $($visionLib.FullName)"
           Copy-Item build/win-msvc-cuda-native/slenderengine.exe $out
           foreach ($name in 'cudart64*.dll','cublas64*.dll','cublasLt64*.dll') {
             $dll = Get-ChildItem "$env:CUDA_PATH\bin" -Recurse -Filter $name | Select-Object -First 1
@@ -72,13 +75,19 @@ jobs:
             Copy-Item $dll.FullName $out
           }
           Copy-Item LICENSE $out
+          Copy-Item server $out -Recurse
+          Copy-Item web $out -Recurse
+          Copy-Item requirements-server.txt $out
+          Copy-Item tools/windows/run-qwen4-vision-rtx3050.bat (Join-Path $out 'run-qwen4-vision.bat')
+          Copy-Item docs/VISION.md $out
+          Copy-Item docs/WINDOWS_VISION_LAUNCH.md $out
           $families = & "$out\slenderengine.exe" --families 2>&1
           $families | Out-Host
           if ($LASTEXITCODE -ne 0 -or "$families" -notmatch 'minicpm5') { throw 'MiniCPM5 family check failed' }
 
       - uses: actions/upload-artifact@v4
         with:
-          name: SlenderEngine-Windows-RTX3050
+          name: SlenderEngine-Windows-RTX3050-Vision
           path: package/
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
