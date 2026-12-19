@@ -1,5 +1,5 @@
 @echo off
-setlocal EnableExtensions
+setlocal EnableExtensions EnableDelayedExpansion
 
 rem SlenderEngine Qwen4-35B-A3B Vision launcher for Windows / RTX 3050 4 GB.
 rem Usage:
@@ -105,7 +105,7 @@ if not exist "%ROOT%.venv\Scripts\python.exe" (
     echo A private Python environment is needed for the Web UI and image-upload API.
     echo Python 3.10 or newer is required.
     set /p "INSTALL=Create .venv and install the server dependencies now? [Y/N]: "
-    if /i not "%INSTALL%"=="Y" goto CANCELLED
+    if /i not "!INSTALL!"=="Y" goto CANCELLED
     %PY_CMD% -m venv "%ROOT%.venv"
     if errorlevel 1 goto VENV_FAILED
     "%ROOT%.venv\Scripts\python.exe" -m pip install -r "%ROOT%requirements-server.txt"
